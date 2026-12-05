@@ -1,7 +1,9 @@
 {
-  "version": "1.0",
+  "version": "1.1",
   "info": [
-    "Первый релиз Ranger Helper!"
+    "- Названия кастомных машин в тегах теперь отображаются корректно",
+    "- Исправлен тег nearplayer",
+    "- Лишние скобки в аргументах функций не ломают тег"
   ],
   "url": "https://raw.githubusercontent.com/aven1xx/ranger-helper/main/Ranger%20Helper.lua"
 }

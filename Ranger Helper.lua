@@ -1,6 +1,6 @@
 script_name('Ranger Helper')
 script_author('Avenix')
-script_version('1.0')
+script_version('1.1')
 
 require 'lib.moonloader'
 local imgui       = require 'mimgui'
@@ -5161,7 +5161,7 @@ local PH_COLORS = {
     'Красный', 'Пурпурно-фиолетовый', 'Серебряно-бежевый', 'Тёмно-серый',
     'Серый', 'Серый', 'Кофейный', 'Тёмно-синий',
 }
-local PH_CITIES = { "Los Santos", "San Fierro", "Las Venturas" }
+local PH_CITIES = { "Лос Сантос", "Сан Фиерро", "Лас Вентурас" }
 
 local okWL, weaponLib = pcall(require, 'game.weapons')
 local H = {}
@@ -5226,7 +5226,7 @@ end
 function H.city(x, y, z)
     local c = getCityFromCoords(x, y, z)
     if c > 0 and PH_CITIES[c] then return PH_CITIES[c] end
-    return 'Нет'
+    return 'Вне города'
 end
 local SQ = { 'А', 'Б', 'В', 'Г', 'Д', 'Ж', 'З', 'И', 'К', 'Л', 'М', 'Н', 'О', 'П', 'Р', 'С', 'Т', 'У', 'Ф', 'Х', 'Ц', 'Ч', 'Ш', 'Я' }
 function H.square(x, y)
@@ -5310,6 +5310,169 @@ defFunc('color', 'Возвращает цвет в формате HEX по ID, �
 defFunc('gun', 'Возвращает название оружия игрока по ID, либо ваше, если игрока нет в сети',
     '/me взял <gun({nearplayer})> у <namesurname({nearplayer})>',
     function(arg) return H.weaponName(getCurrentCharWeapon(H.char(arg))) end)
+binder.veh = {
+    byId = {}, count = 0, loaded = false, localTried = false,
+    rodina = nil, want = false, nextTry = 0, lastDl = 0,
+    plates = {}, warned = {},
+}
+
+function binder.veh.isRodina()
+    local R = binder.remote
+    local ok, num = pcall(function() return R and R.number and R.number() end)
+    num = ok and tonumber(num) or 0
+    return num > 300
+end
+
+function binder.veh.path(rodina)
+    return CFG_DIR .. (rodina and '\\VehiclesRodina.json' or '\\Vehicles.json')
+end
+
+function binder.veh.readFile(path)
+    local f = io.open(path, 'rb')
+    if not f then return nil end
+    local t = f:read('*a')
+    f:close()
+    return t
+end
+
+function binder.veh.parse(text)
+    if type(text) ~= 'string' or #text == 0 then return nil end
+    text = text:gsub('^\239\187\191', '')
+    local ok, data = pcall(decodeJson, text)
+    if not ok or type(data) ~= 'table' then return nil end
+    local map, n = {}, 0
+    for _, v in ipairs(data) do
+        local mid = type(v) == 'table' and tonumber(v.model_id)
+        if mid and type(v.name) == 'string' and v.name ~= '' then
+            map[mid] = v.name
+            n = n + 1
+        end
+    end
+    if n == 0 then return nil end
+    return map, n
+end
+
+function binder.veh.loadFile(path)
+    local V = binder.veh
+    local map, n = V.parse(V.readFile(path))
+    if not map then return false end
+    V.byId, V.count, V.loaded = map, n, true
+    return true
+end
+
+function binder.veh.download(rodina, path)
+    local V, R = binder.veh, binder.remote
+    V.lastDl = os.clock()
+    if not (R and R.download) then return false end
+    if not doesDirectoryExist(CFG_DIR) then createDirectory(CFG_DIR) end
+    local first = not doesFileExist(path)
+    local file = rodina and 'VehiclesRodina.json' or 'Vehicles.json'
+    local tmp = path .. '.dl'
+    local okF, got = pcall(R.download, file, tmp)
+    if okF and got then
+        local body = V.readFile(tmp)
+        os.remove(tmp)
+        local map, n = V.parse(body)
+        if map then
+            local f = io.open(path, 'wb')
+            if f then f:write(body); f:close() end
+            V.byId, V.count, V.loaded = map, n, true
+            if first then
+                binder.say('Список кастомного транспорта загружен: {aaaaaa}' .. n .. '{ffffff} моделей.')
+            end
+            return true
+        end
+    end
+    os.remove(tmp)
+    if not V.warned[file] then
+        V.warned[file] = true
+        print('[RangerHelper] не удалось загрузить ' .. file .. ' (названия кастомных машин недоступны)')
+    end
+    return false
+end
+
+function binder.veh.tick()
+    local V = binder.veh
+    local okS, gs = pcall(sampGetGamestate)
+    if okS and gs ~= 3 then return end
+    local rodina = V.isRodina()
+    if V.rodina ~= rodina then
+        V.rodina, V.byId, V.count = rodina, {}, 0
+        V.loaded, V.localTried, V.nextTry = false, false, 0
+    end
+    local path = V.path(rodina)
+    if not V.loaded and not V.localTried then
+        V.localTried = true
+        if doesFileExist(path) then V.loadFile(path) end
+    end
+    local now, need = os.clock(), false
+    if not V.loaded then
+        need = now >= V.nextTry
+    elseif V.want then
+        need = now - V.lastDl > 600
+    end
+    V.want = false
+    if need and not V.download(rodina, path) then V.nextTry = os.clock() + 600 end
+end
+
+function binder.veh.name(model)
+    local V = binder.veh
+    model = tonumber(model)
+    if not model then return nil end
+    local n = V.byId[model]
+    if n and n ~= '' then return u8:encode(n) end
+    local ok, g = pcall(function() return getGxtText(getNameOfVehicleModel(model)) end)
+    if ok and type(g) == 'string' and g ~= '' then return u8:encode(g) end
+    V.want = true
+    return nil
+end
+
+function binder.veh.plate(vid)
+    local c = binder.veh.plates[vid]
+    if c and c.number and binder.trim(c.number) ~= '' then return c.number end
+    return nil
+end
+
+function binder.veh.nom(gen)
+    local s = gen:gsub('ого$', 'ый')
+    s = s:gsub('его$', 'ий')
+    local c1, c2, rest = s:match('^([\208\209])([\128-\191])(.*)$')
+    if c1 then
+        local b1, b2 = c1:byte(), c2:byte()
+        if b1 == 208 and b2 >= 176 and b2 <= 191 then c2 = string.char(b2 - 32)
+        elseif b1 == 209 and b2 >= 128 and b2 <= 143 then c1, c2 = '\208', string.char(b2 + 32)
+        elseif b1 == 209 and b2 == 145 then c1, c2 = '\208', '\129' end
+        s = c1 .. c2 .. rest
+    end
+    return s
+end
+
+addEventHandler('onReceiveRpc', function(id, bs)
+    if id ~= 123 then return end
+    pcall(function()
+        local carId = raknetBitStreamReadInt16(bs)
+        local len = raknetBitStreamReadInt8(bs)
+        local number = raknetBitStreamReadString(bs, len)
+        binder.veh.plates[carId] = { number = number or '', region = '' }
+    end)
+end)
+
+addEventHandler('onReceivePacket', function(id, bs)
+    if id ~= 220 then return end
+    pcall(function()
+        raknetBitStreamReadInt8(bs)
+        local cmd = raknetBitStreamReadInt8(bs)
+        if cmd ~= 153 then return end
+        local carId = raknetBitStreamReadInt16(bs)
+        raknetBitStreamIgnoreBits(bs, 8)
+        local nlen = raknetBitStreamReadInt8(bs)
+        local number = raknetBitStreamReadString(bs, nlen)
+        local tlen = raknetBitStreamReadInt8(bs)
+        local region = raknetBitStreamReadString(bs, tlen)
+        binder.veh.plates[carId] = { number = number or '', region = region or '' }
+    end)
+end)
+
 defFunc('carid', 'Возвращает идентификатор транспорта по ID игрока, либо -1, если игрока нет в сети или он не в машине',
     '/r Преследую машину марки <carname(carid({param1}))>, его водитель: <namesurname({param1})>.',
     function(arg)
@@ -5322,7 +5485,7 @@ defFunc('carname', 'Возвращает название транспорта �
     function(arg)
         local veh = H.vehicle(arg)
         if not veh then return 'Нет' end
-        return u8:encode(getGxtText(getNameOfVehicleModel(getCarModel(veh))) or 'Нет')
+        return binder.veh.name(getCarModel(veh)) or 'Нет'
     end)
 defFunc('carplate', 'Возвращает номерные знаки транспорта по идентификатору транспорта',
     '/r Преследую машину марки <carname({nearcar})>, номерные знаки: <carplate({nearcar})>.',
@@ -5331,6 +5494,8 @@ defFunc('carplate', 'Возвращает номерные знаки транс
         if not veh then return 'Нет' end
         local ok, vid = sampGetVehicleIdByCarHandle(veh)
         if not ok then return 'Нет' end
+        local own = binder.veh.plate(vid)
+        if own then return u8:encode(own) end
         local okP, plate = pcall(sampGetLicensePlateText, vid)
         if not okP or not plate then return 'Нет' end
         plate = plate:gsub('{......}', '')
@@ -5356,6 +5521,8 @@ defFunc('carcolor', 'Возвращает цвет транспорта по и�
         local veh = H.vehicle(arg)
         if not veh then return 'Нет' end
         local c1 = getCarColours(veh)
+        local g = binder.CAR_COLORS_GEN[c1]
+        if g then return binder.veh.nom(g) end
         return PH_COLORS[c1] or ''
     end)
 local posEx = '/r Он находится на X: <posx({param1})>; Y: <posy({param1})>; Z: <posz({param1})>.\nЯ нашёл ту машину, она на X: <posx({nearcar})>; Y: <posy({nearcar})>; Z: <posz({nearcar})>.'
@@ -5428,12 +5595,14 @@ defTag('nearplayer', 'Возвращает ID ближайшего игрока'
         local res = H.myId()
         local px, py, pz = getCharCoordinates(PLAYER_PED)
         local myCar = isCharInAnyCar(PLAYER_PED) and storeCarCharIsInNoSave(PLAYER_PED) or false
+        local okL, lim = pcall(sampGetNametagRenderDistance)
+        if not okL or type(lim) ~= 'number' or lim <= 0 then lim = 99999 end
         for _, ch in ipairs(getAllChars()) do
             local ok, id = sampGetPlayerIdByCharHandle(ch)
             if ok and id ~= -1 and H.valid(id) then
                 local x, y, z = getCharCoordinates(ch)
                 local d = getDistanceBetweenCoords3d(px, py, pz, x, y, z)
-                if d < sampGetNametagRenderDistance() and d < best then
+                if d < lim and d < best then
                     if myCar and isCharInAnyCar(ch) then
                         if storeCarCharIsInNoSave(ch) ~= myCar then best, res = d, id end
                     else
@@ -5737,6 +5906,7 @@ function binder.callFunc(name, arg)
     local f = binder.funcs[name:lower()]
     if not f then return nil end
     arg = binder.trim(arg)
+    arg = binder.trim(arg:match('^{+%s*([^{}]-)%s*}+$') or arg)
     local inner, iarg = arg:match('^(%a+)%s*%((.*)%)$')
     if inner and binder.funcs[inner:lower()] then
         local r = binder.callFunc(inner, iarg)
@@ -5753,6 +5923,7 @@ function binder.expandLine(line)
         local tag = binder.tags[tl]
         if tag then
             local ok, r = pcall(tag.exec)
+            if not ok then print('[RangerHelper] ошибка тега {' .. t .. '}: ' .. tostring(r)) end
             return ok and tostring(r) or ''
         end
         if binder.alsoFunc[tl] then
@@ -12896,6 +13067,9 @@ function main()
     pcall(binder.remote.start)
     pcall(binder.upd.register)
     pcall(binder.upd.start)
+    lua_thread.create(function()
+        while true do wait(3000); pcall(binder.veh.tick) end
+    end)
     pcall(binder.pf.serverTick)
     lua_thread.create(function()
         while true do wait(1000); pcall(binder.pf.serverTick) end
